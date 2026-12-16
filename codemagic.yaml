@@ -1,0 +1,29 @@
+workflows:
+  build-nonjb:
+    name: Build ZakaLuaLoader.dylib
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    scripts:
+      - name: Environment info
+        script: |
+          xcodebuild -version
+          echo "SDK: $(xcrun --sdk iphoneos --show-sdk-path)"
+          python3 --version
+      - name: Embed mod.lua
+        script: python3 tools/embed.py lua/mod.lua src
+      - name: Build arm64 + arm64e
+        script: make -j"$(sysctl -n hw.ncpu)"
+      - name: Verify and selftest
+        script: |
+          make verify
+          python3 tools/inject.py --selftest
+      - name: Package artifacts
+        script: |
+          mkdir -p dist/package
+          cp dist/ZakaLuaLoader.dylib dist/package/
+          cp res/config.plist res/bundles.txt dist/package/ 2>/dev/null || true
+          cp README-AR.md dist/package/ 2>/dev/null || true
+          cd dist/package && zip -9 -r ../ZakaLuaLoader-nonjb.zip . && cd ../..
+    artifacts:
+      - dist/ZakaLuaLoader.dylib
+      - dist/ZakaLuaLoader-nonjb.zip
