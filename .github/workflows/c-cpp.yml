@@ -1,14 +1,5 @@
 name: build-nonjb
 
-# ============================================================================
-#  يبني ZakaLuaLoader.dylib لـ iOS بدون جلبريك (بدون Theos وبدون substrate)
-#  ولو حطيت رابط IPA يطلع لك IPA محقون جاهز للتركيب بـ TrollStore / ESign.
-#
-#  ليش macos-13؟ لأن macos-14 صار يوجّه لصورة arm64 ما هي مفتوحة لكل الحسابات
-#  (خطأ "configuration 'macos-14-arm64-us-default' is not supported").
-#  وبناء dylib لـ iOS ما يحتاج معالج arm64 — الـ SDK يسوي cross-compile.
-# ============================================================================
-
 on:
   push:
     branches: [main, master]
@@ -27,7 +18,7 @@ on:
 jobs:
   build:
     name: بناء dylib
-    runs-on: macos-13
+    runs-on: macos-15
     timeout-minutes: 30
 
     steps:
@@ -75,7 +66,7 @@ jobs:
     name: حقن داخل IPA (اختياري)
     needs: build
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.ipa_url != '' }}
-    runs-on: macos-13
+    runs-on: ubuntu-latest
     timeout-minutes: 40
 
     steps:
