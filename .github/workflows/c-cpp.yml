@@ -1,0 +1,31 @@
+name: build-deb
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Theos + iOS SDKs
+        run: |
+          brew install ldid xz make
+          export THEOS=$HOME/theos
+          echo "THEOS=$THEOS" >> $GITHUB_ENV
+          git clone --recursive --depth=1 https://github.com/theos/theos.git $THEOS
+          curl -sL https://github.com/theos/sdks/archive/master.zip -o /tmp/sdks.zip
+          unzip -q /tmp/sdks.zip -d /tmp
+          mkdir -p $THEOS/sdks
+          mv /tmp/sdks-master/*.sdk $THEOS/sdks/
+
+      - name: Build package
+        run: make package FINALPACKAGE=1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZakaLuaLoader-deb
+          path: packages/*.deb
+          if-no-files-found: error
