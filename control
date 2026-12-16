@@ -1,0 +1,9 @@
+Package: com.zaka.lualoader
+Name: Zaka Lua Loader
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: Runtime Lua chunk loader for slua-based games (PUBG Mobile). Loads mod.lua into the game's lua_State after the VM is ready.
+Maintainer: Zaka
+Author: Zaka
+Section: Tweaks
+Depends: mobilesubstrate
