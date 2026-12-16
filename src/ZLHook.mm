@@ -16,21 +16,6 @@
 #include <ptrauth.h>
 #endif
 
-// iPhoneOS.sdk لا يحتوي على <mach/mach_vm.h> رغم وجود الدوال في libsystem_kernel
-#if __has_include(<mach/mach_vm.h>)
-#include <mach/mach_vm.h>
-#else
-extern "C" {
-kern_return_t mach_vm_allocate(vm_map_t target, mach_vm_address_t *address,
-                               mach_vm_size_t size, int flags);
-kern_return_t mach_vm_deallocate(vm_map_t target, mach_vm_address_t address,
-                                 mach_vm_size_t size);
-kern_return_t mach_vm_protect(vm_map_t target, mach_vm_address_t address,
-                              mach_vm_size_t size, boolean_t set_maximum,
-                              vm_prot_t new_protection);
-}
-#endif
-
 #define ZL_MAX_HOOKS 8
 
 // لازم حجم هذا التركيب يطابق اللي في ZLHook_arm64.S (24 بايت:
@@ -165,14 +150,13 @@ static void *zl_make_island(void *target, void *dest) {
       int64_t candidate = (int64_t)base + (int64_t)s * (int64_t)i * (int64_t)ps;
       if (candidate < 0x100000000LL) continue;
 
-      mach_vm_address_t addr = (mach_vm_address_t)candidate;
-      kern_return_t kr = mach_vm_allocate(mach_task_self(), &addr, (mach_vm_size_t)ps,
-                                          VM_FLAGS_FIXED);
+      vm_address_t addr = (vm_address_t)candidate;
+      kern_return_t kr = vm_allocate(mach_task_self(), &addr, ps, VM_FLAGS_FIXED);
       if (kr != KERN_SUCCESS) continue;
 
       void *island = (void *)(uintptr_t)addr;
       if (!zl_in_branch_range(target, island)) {
-        mach_vm_deallocate(mach_task_self(), addr, (mach_vm_size_t)ps);
+        vm_deallocate(mach_task_self(), addr, ps);
         continue;
       }
 
@@ -183,9 +167,9 @@ static void *zl_make_island(void *target, void *dest) {
       memcpy(&p[2], &abs, sizeof(abs));
       sys_icache_invalidate(island, 16);
 
-      if (mach_vm_protect(mach_task_self(), addr, (mach_vm_size_t)ps, false,
-                          VM_PROT_READ | VM_PROT_EXECUTE) != KERN_SUCCESS) {
-        mach_vm_deallocate(mach_task_self(), addr, (mach_vm_size_t)ps);
+      if (vm_protect(mach_task_self(), addr, ps, false,
+                     VM_PROT_READ | VM_PROT_EXECUTE) != KERN_SUCCESS) {
+        vm_deallocate(mach_task_self(), addr, ps);
         continue;
       }
       return island;
@@ -263,8 +247,7 @@ int ZLHookOnce(void *target, void (*note)(void *x0)) {
 
   // تحرير أي جزيرة قديمة كانت مرتبطة بهذا الـ slot
   if (g_islands[slot]) {
-    mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)g_islands[slot],
-                       (mach_vm_size_t)zl_page_size());
+    vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)g_islands[slot], zl_page_size());
     g_islands[slot] = NULL;
   }
 
@@ -283,8 +266,7 @@ int ZLHookOnce(void *target, void (*note)(void *x0)) {
 
   if (!zl_in_branch_range(target, entry)) {
     if (island) {
-      mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)island,
-                         (mach_vm_size_t)zl_page_size());
+      vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)island, zl_page_size());
     }
     os_unfair_lock_unlock(&g_lock);
     return 0;
@@ -303,8 +285,7 @@ int ZLHookOnce(void *target, void (*note)(void *x0)) {
     __atomic_store_n(&zl_slots[slot].note, (void (*)(void *))NULL, __ATOMIC_RELAXED);
     __atomic_store_n(&zl_slots[slot].target, (void *)NULL, __ATOMIC_RELEASE);
     if (island) {
-      mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)island,
-                         (mach_vm_size_t)zl_page_size());
+      vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)island, zl_page_size());
       g_islands[slot] = NULL;
     }
     os_unfair_lock_unlock(&g_lock);
@@ -341,8 +322,7 @@ void ZLHookRemoveAll(void) {
       }
     }
     if (g_islands[i]) {
-      mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)g_islands[i],
-                         (mach_vm_size_t)ps);
+      vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)g_islands[i], ps);
       g_islands[i] = NULL;
     }
   }
