@@ -1,51 +1,111 @@
-name: build-deb-linux
+name: build-nonjb
 
-# خطة بديلة (Backup) — تشغيل يدوي فقط من تبويب Actions
-# تستخدمها إذا كان macOS runner ما يشتغل عندك أصلاً.
-# Theos على Linux يبني iOS deb بشكل طبيعي (cross-compile).
+# ============================================================================
+#  يبني ZakaLuaLoader.dylib لـ iOS بدون جلبريك (بدون Theos وبدون substrate)
+#  ولو حطيت رابط IPA يطلع لك IPA محقون جاهز للتركيب بـ TrollStore / ESign.
+#
+#  ليش macos-13؟ لأن macos-14 صار يوجّه لصورة arm64 ما هي مفتوحة لكل الحسابات
+#  (خطأ "configuration 'macos-14-arm64-us-default' is not supported").
+#  وبناء dylib لـ iOS ما يحتاج معالج arm64 — الـ SDK يسوي cross-compile.
+# ============================================================================
 
 on:
+  push:
+    branches: [main, master]
+  pull_request:
   workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: 'رابط IPA مباشر (اختياري) — يحقن الـ dylib ويطلع IPA جاهز'
+        required: false
+        default: ''
+      inject_path:
+        description: 'مسار التحميل داخل التطبيق'
+        required: false
+        default: '@executable_path/Frameworks/ZakaLuaLoader.dylib'
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
-    continue-on-error: true
+    name: بناء dylib
+    runs-on: macos-13
+    timeout-minutes: 30
+
     steps:
-      - uses: actions/checkout@v4
+      - name: جلب المشروع
+        uses: actions/checkout@v4
 
-      - name: Install deps
+      - name: معلومات البيئة
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang ldid make xz-utils libtinfo5 perl dpkg-dev fakeroot zip unzip curl
+          xcodebuild -version
+          echo "SDK: $(xcrun --sdk iphoneos --show-sdk-path)"
+          python3 --version
 
-      - name: Install Theos + iOS SDKs
+      - name: دمج mod.lua (gzip) داخل الـ dylib
+        run: python3 tools/embed.py lua/mod.lua src
+
+      - name: بناء (arm64 + arm64e)
+        run: make -j"$(sysctl -n hw.ncpu)"
+
+      - name: فحص الناتج (ما فيه substrate / deb)
+        run: make verify
+
+      - name: اختبار أداة الحقن
+        run: python3 tools/inject.py --selftest
+
+      - name: تجهيز حزمة الاستخدام
         run: |
-          export THEOS=$HOME/theos
-          echo "THEOS=$THEOS" >> $GITHUB_ENV
-          git clone --recursive --depth=1 https://github.com/theos/theos.git $THEOS
-          curl -sL https://github.com/theos/sdks/archive/master.zip -o /tmp/sdks.zip
-          unzip -q /tmp/sdks.zip -d /tmp
-          mkdir -p $THEOS/sdks
-          mv /tmp/sdks-master/*.sdk $THEOS/sdks/
-          ls -1 $THEOS/sdks
+          mkdir -p dist/package
+          cp dist/ZakaLuaLoader.dylib dist/package/
+          cp res/config.plist res/bundles.txt dist/package/ 2>/dev/null || true
+          cp README-AR.md dist/package/ 2>/dev/null || true
+          cd dist/package && zip -9 -r ../ZakaLuaLoader-nonjb.zip . && cd ../..
+          ls -lh dist
 
-      - name: Build rootful
-        run: |
-          python3 tools/embed.py lua/mod.lua src
-          sed -i 's/^Architecture: .*/Architecture: iphoneos-arm/' control
-          make clean package FINALPACKAGE=1
-          mkdir -p out
-          cp packages/*.deb out/ZakaLuaLoader-rootful.deb
-
-      - name: Build rootless
-        run: |
-          sed -i 's/^Architecture: .*/Architecture: iphoneos-arm64/' control
-          make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
-          cp packages/*.deb out/ZakaLuaLoader-rootless.deb
-
-      - uses: actions/upload-artifact@v4
+      - name: رفع الملفات
+        uses: actions/upload-artifact@v4
         with:
-          name: ZakaLuaLoader-linux-both
-          path: out/*.deb
+          name: ZakaLuaLoader-dylib
+          path: |
+            dist/ZakaLuaLoader.dylib
+            dist/ZakaLuaLoader-nonjb.zip
           if-no-files-found: error
+          retention-days: 30
+
+  package-ipa:
+    name: حقن داخل IPA (اختياري)
+    needs: build
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.ipa_url != '' }}
+    runs-on: macos-13
+    timeout-minutes: 40
+
+    steps:
+      - name: جلب المشروع
+        uses: actions/checkout@v4
+
+      - name: تنزيل الـ dylib المبني
+        uses: actions/download-artifact@v4
+        with:
+          name: ZakaLuaLoader-dylib
+          path: dist
+
+      - name: تنزيل الـ IPA
+        run: |
+          mkdir -p in
+          curl -L --fail --retry 3 -o in/game.ipa "${{ inputs.ipa_url }}"
+          ls -lh in/
+
+      - name: الحقن
+        run: |
+          python3 tools/inject.py \
+            --ipa in/game.ipa \
+            --dylib dist/ZakaLuaLoader.dylib \
+            --load-path "${{ inputs.inject_path }}" \
+            --out dist/game-injected.ipa
+
+      - name: رفع الـ IPA المحقون
+        uses: actions/upload-artifact@v4
+        with:
+          name: injected-ipa
+          path: dist/game-injected.ipa
+          if-no-files-found: error
+          retention-days: 7
