@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- حط هذا الملف في: <التطبيق>/Documents/ZakaLuaLoader/config.plist -->
+	<!-- (تفتح المجلد من تطبيق Files: On My iPhone -> اسم اللعبة) -->
+
+	<!-- AllowAll: يحمّل الـ dylib داخل أي تطبيق. خليه false واستعمل bundles.txt -->
+	<key>AllowAll</key>
+	<false/>
+
+	<!-- عدد محاولات الحقن (كل محاولة كل RetryInterval ثانية) -->
+	<key>MaxAttempts</key>
+	<integer>900</integer>
+
+	<!-- الفاصل بين المحاولات بالثواني -->
+	<key>RetryInterval</key>
+	<real>1.0</real>
+
+	<!-- تأخير أول محاولة بعد التقاط lua_State -->
+	<key>FirstDelay</key>
+	<real>0.5</real>
+</dict>
+</plist>

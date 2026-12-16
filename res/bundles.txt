@@ -1,0 +1,10 @@
+# bundles.txt — bundle id إضافية يشتغل عليها الـ dylib
+# كل سطر bundle id واحد. السطور اللي تبدأ بـ # تتنطى.
+#
+# حطه في: <التطبيق>/Documents/ZakaLuaLoader/bundles.txt
+#
+# القائمة الافتراضية موجودة أصلاً داخل الـ dylib (main.mm)،
+# هذا الملف للإضافات فقط.
+
+# com.example.mygame
+# com.tencent.ig
