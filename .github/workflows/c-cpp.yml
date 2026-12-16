@@ -1,18 +1,55 @@
 name: build-deb
 
+# ملاحظة مهمة:
+# macos-14 صار GitHub يحوّله لصورة arm64 (macos-14-arm64-us-default) وده ما مدعوم
+# في الريبو/الحساب الحالي → الخطأ: The configuration ... is not supported
+# الحل: macos-13 (Intel x64). وبناء arm64 لـ iOS ما يحتاج Mac بـ arm64
+# لأنه cross-compile عبر iOS SDK، مو تشغيل أصلي.
+# بديل لو macos-13 اتأخر: macos-15-intel
+
 on:
   push:
   workflow_dispatch:
 
 jobs:
-  build:
-    runs-on: macos-14
+  build-rootful:
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Theos + iOS SDKs
         run: |
-          brew install ldid xz make
+          brew install ldid xz make || true
+          export THEOS=$HOME/theos
+          echo "THEOS=$THEOS" >> $GITHUB_ENV
+          git clone --recursive --depth=1 https://github.com/theos/theos.git $THEOS
+          curl -sL https://github.com/theos/sdks/archive/master.zip -o /tmp/sdks.zip
+          unzip -q /tmp/sdks.zip -d /tmp
+          mkdir -p $THEOS/sdks
+          mv /tmp/sdks-master/*.sdk $THEOS/sdks/
+          ls -1 $THEOS/sdks
+
+      - name: Build rootful (.deb for iphoneos-arm)
+        run: |
+          python3 tools/embed.py lua/mod.lua src
+          sed -i '' 's/^Architecture: .*/Architecture: iphoneos-arm/' control
+          make clean package FINALPACKAGE=1
+          dpkg-deb -I packages/*.deb | head -20
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZakaLuaLoader-rootful-deb
+          path: packages/*.deb
+          if-no-files-found: error
+
+  build-rootless:
+    runs-on: macos-13
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Theos + iOS SDKs
+        run: |
+          brew install ldid xz make || true
           export THEOS=$HOME/theos
           echo "THEOS=$THEOS" >> $GITHUB_ENV
           git clone --recursive --depth=1 https://github.com/theos/theos.git $THEOS
@@ -21,11 +58,15 @@ jobs:
           mkdir -p $THEOS/sdks
           mv /tmp/sdks-master/*.sdk $THEOS/sdks/
 
-      - name: Build package
-        run: make package FINALPACKAGE=1
+      - name: Build rootless (.deb for iphoneos-arm64, Dopamine/palera1n rootless)
+        run: |
+          python3 tools/embed.py lua/mod.lua src
+          sed -i '' 's/^Architecture: .*/Architecture: iphoneos-arm64/' control
+          make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          dpkg-deb -I packages/*.deb | head -20
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ZakaLuaLoader-deb
+          name: ZakaLuaLoader-rootless-deb
           path: packages/*.deb
           if-no-files-found: error
