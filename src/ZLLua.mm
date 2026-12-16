@@ -9,6 +9,7 @@
 #import <dispatch/dispatch.h>
 
 #include <zlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <pthread.h>
 #include <vector>
@@ -27,7 +28,9 @@ typedef lua_State *(*fn_newstate2)(void *allocf, void *ud);
 typedef int (*fn_loadbufferx)(lua_State *, const char *, size_t, const char *, const char *);
 typedef int (*fn_loadbuffer)(lua_State *, const char *, size_t, const char *);
 typedef int (*fn_pcall)(lua_State *, int, int, int);
+typedef int (*fn_pcallk)(lua_State *, int, int, int, intptr_t, void *);
 typedef const char *(*fn_tolstring)(lua_State *, int, size_t *);
+typedef int (*fn_toboolean)(lua_State *, int);
 typedef void (*fn_settop)(lua_State *, int);
 typedef int (*fn_gettop)(lua_State *);
 typedef int (*fn_type)(lua_State *, int);
@@ -38,7 +41,9 @@ struct Api {
   fn_loadbufferx L_loadbufferx = nullptr;
   fn_loadbuffer L_loadbuffer = nullptr;
   fn_pcall pcall = nullptr;
+  fn_pcallk pcallk = nullptr;
   fn_tolstring tolstring = nullptr;
+  fn_toboolean toboolean = nullptr;
   fn_settop settop = nullptr;
   fn_gettop gettop = nullptr;
   fn_type type = nullptr;
@@ -48,21 +53,53 @@ static Api api;
 static std::vector<lua_State *> gStates;
 static pthread_mutex_t gStateLock = PTHREAD_MUTEX_INITIALIZER;
 
+static bool gResolvedLogged = false;
 static bool gHooksInstalled = false;
 static bool gInjected = false;
 static int gAttempts = 0;
 static bool gInjectScheduled = false;
 
 // سقف المحاولات والفواصل (تقدر تغيّرها من config.plist)
-static int gMaxAttempts = 900;      // 900 محاولة
-static double gRetryInterval = 1.0; // كل ثانية
-static double gFirstDelay = 0.5;    // تأخير أول محاولة بعد ولادة الحالة
+static int gMaxAttempts = 900;       // 900 محاولة
+static double gRetryInterval = 1.0;  // كل ثانية
+static double gFirstDelay = 0.5;     // تأخير أول محاولة بعد ولادة الحالة
 
 static const char *kProbeChunk =
     "local s = rawget(_G, 'slua')\n"
     "local i = rawget(_G, 'import')\n"
     "if s ~= nil and type(i) == 'function' then return true end\n"
     "return false\n";
+
+#pragma mark - حل سيمبولات Lua
+
+static inline bool ZLHasCoreSymbols(void) {
+  return (api.pcall || api.pcallk) && (api.L_loadbufferx || api.L_loadbuffer);
+}
+
+bool Resolve(void) {
+  if (!api.L_newstate) api.L_newstate = reinterpret_cast<fn_newstate0>(ZLFindSymbol("luaL_newstate"));
+  if (!api.newstate) api.newstate = reinterpret_cast<fn_newstate2>(ZLFindSymbol("lua_newstate"));
+  if (!api.L_loadbufferx)
+    api.L_loadbufferx = reinterpret_cast<fn_loadbufferx>(ZLFindSymbol("luaL_loadbufferx"));
+  if (!api.L_loadbuffer)
+    api.L_loadbuffer = reinterpret_cast<fn_loadbuffer>(ZLFindSymbol("luaL_loadbuffer"));
+  if (!api.pcall) api.pcall = reinterpret_cast<fn_pcall>(ZLFindSymbol("lua_pcall"));
+  if (!api.pcallk) api.pcallk = reinterpret_cast<fn_pcallk>(ZLFindSymbol("lua_pcallk"));
+  if (!api.tolstring) api.tolstring = reinterpret_cast<fn_tolstring>(ZLFindSymbol("lua_tolstring"));
+  if (!api.toboolean) api.toboolean = reinterpret_cast<fn_toboolean>(ZLFindSymbol("lua_toboolean"));
+  if (!api.settop) api.settop = reinterpret_cast<fn_settop>(ZLFindSymbol("lua_settop"));
+  if (!api.gettop) api.gettop = reinterpret_cast<fn_gettop>(ZLFindSymbol("lua_gettop"));
+  if (!api.type) api.type = reinterpret_cast<fn_type>(ZLFindSymbol("lua_type"));
+
+  bool ok = ZLHasCoreSymbols();
+  if (ok && !gResolvedLogged) {
+    gResolvedLogged = true;
+    ZLLog(@"تم العثور على سيمبولات Lua: pcall=%p pcallk=%p loadbufferx=%p loadbuffer=%p",
+          (void *)api.pcall, (void *)api.pcallk, (void *)api.L_loadbufferx,
+          (void *)api.L_loadbuffer);
+  }
+  return ok;
+}
 
 #pragma mark - إعدادات
 
@@ -149,6 +186,12 @@ static int ZLLoadChunk(lua_State *L, const char *buf, size_t len, const char *na
   return -1;
 }
 
+static int ZLCallChunk(lua_State *L, int nresults) {
+  if (api.pcall) return api.pcall(L, 0, nresults, 0);
+  if (api.pcallk) return api.pcallk(L, 0, nresults, 0, 0, nullptr);
+  return -1;
+}
+
 static NSString *ZLTopString(lua_State *L) {
   if (!api.tolstring) return @"(unknown error)";
   const char *s = api.tolstring(L, -1, nullptr);
@@ -158,7 +201,7 @@ static NSString *ZLTopString(lua_State *L) {
 /// ينفّذ chunk ويرجع true إذا نجح. رسالة الخطأ ترجع في err.
 static bool ZLRunChunk(lua_State *L, const char *buf, size_t len, const char *name,
                        bool wantResult, bool *boolResult, NSString **err) {
-  if (!api.pcall) return false;
+  if (!api.pcall && !api.pcallk) return false;
 
   int base = api.gettop ? api.gettop(L) : 0;
 
@@ -169,7 +212,7 @@ static bool ZLRunChunk(lua_State *L, const char *buf, size_t len, const char *na
     return false;
   }
 
-  rc = api.pcall(L, 0, wantResult ? 1 : 0, 0);
+  rc = ZLCallChunk(L, wantResult ? 1 : 0);
   if (rc != 0) {
     if (err) *err = ZLTopString(L);
     if (api.settop) api.settop(L, base);
@@ -178,7 +221,9 @@ static bool ZLRunChunk(lua_State *L, const char *buf, size_t len, const char *na
 
   if (wantResult && boolResult) {
     bool v = false;
-    if (api.type && api.type(L, -1) == 1 /* LUA_TBOOLEAN */) {
+    if (api.toboolean) {
+      v = (api.toboolean(L, -1) != 0);
+    } else if (api.type && api.type(L, -1) == 1 /* LUA_TBOOLEAN */) {
       const char *s = api.tolstring ? api.tolstring(L, -1, nullptr) : nullptr;
       v = (s && strcmp(s, "true") == 0);
     }
@@ -193,9 +238,8 @@ static bool ZLRunChunk(lua_State *L, const char *buf, size_t len, const char *na
 
 static bool ZLProbeState(lua_State *L) {
   NSString *err = nil;
-  bool ok = false;
   bool ready = false;
-  ok = ZLRunChunk(L, kProbeChunk, strlen(kProbeChunk), "@zl_probe.lua", true, &ready, &err);
+  bool ok = ZLRunChunk(L, kProbeChunk, strlen(kProbeChunk), "@zl_probe.lua", true, &ready, &err);
   if (!ok) {
     ZLLog(@"probe فشل: %@", err ?: @"?");
     return false;
@@ -229,7 +273,7 @@ static bool ZLRunMod(lua_State *L, bool force) {
 
 bool InjectNow(void) {
   if (gInjected) return true;
-  if (!api.pcall || (!api.L_loadbufferx && !api.L_loadbuffer)) {
+  if (!ZLHasCoreSymbols()) {
     ZLLog(@"سيمبولات Lua مو جاهزة بعد");
     return false;
   }
@@ -261,7 +305,7 @@ static void ZLScheduleInject(void);
 static void ZLInjectTick(void) {
   @autoreleasepool {
     if (gInjected) return;
-    if (!api.pcall || (!api.L_loadbufferx && !api.L_loadbuffer)) Resolve();
+    if (!ZLHasCoreSymbols()) Resolve();
 
     if (InjectNow()) return;
 
@@ -308,38 +352,26 @@ static void ZLNoteState(lua_State *L) {
 
 #pragma mark - الخطافات (بدون substrate: خطاف ذاتي على أول تعليمة)
 
-// الـ stub في ZLHook_arm64.S ينادي zl_hook_fire(slot, x0)، وzl_hook_fire
-// يرجّع التعليمة الأصلية مكانها قبل ما ينادي الـ note، وبعدها التنفيذ يكمّل
-// في الدالة الأصلية بنفس المعاملات ونفس القيمة الراجعة.
-// يعني: ما فيه trampoline، ما فيه MSHookFunction، ما فيه أي مكتبة خارجية.
-//
-// الالتقاط: كل دوال Lua اللي نهتم بها أول معاملها lua_State* (x0):
-//   lua_pcall(L, nargs, nresults, errfunc)
-//   luaL_loadbufferx(L, buff, size, name, mode)
-//   luaL_loadbuffer(L, buff, size, name)
-// فخطاف "مرة واحدة" على x0 كافي تماماً.
-
-static void ZLNoteState(lua_State *L);
-
 static void ZLCaptureX0(void *x0) {
   if (!x0 || gInjected) return;
   ZLNoteState((lua_State *)x0);
 }
 
-/// يسليح الخطافات. كل خطاف يشتغل مرة واحدة ثم يرجّع التعليمة الأصلية،
+/// يسلّح الخطافات. كل خطاف يشتغل مرة واحدة ثم يرجّع التعليمة الأصلية،
 /// فالمؤقّت يعيد تسليحه كل نص ثانية لحد ما ينجح الحقن.
 static bool ZLArmHooks(void) {
   if (!Resolve()) return false;
 
   int armed = 0;
   if (api.pcall && ZLHookOnce((void *)api.pcall, ZLCaptureX0)) armed++;
+  if (api.pcallk && ZLHookOnce((void *)api.pcallk, ZLCaptureX0)) armed++;
   if (api.L_loadbufferx && ZLHookOnce((void *)api.L_loadbufferx, ZLCaptureX0)) armed++;
   if (api.L_loadbuffer && ZLHookOnce((void *)api.L_loadbuffer, ZLCaptureX0)) armed++;
 
   if (armed > 0 && !gHooksInstalled) {
     gHooksInstalled = true;
-    ZLLog(@"تم تسليح %d خطاف (lua_pcall=%p loadbufferx=%p)", armed, api.pcall,
-          api.L_loadbufferx);
+    ZLLog(@"تم تسليح %d خطاف (pcall=%p pcallk=%p loadbufferx=%p)", armed,
+          (void *)api.pcall, (void *)api.pcallk, (void *)api.L_loadbufferx);
   }
   return armed > 0;
 }
